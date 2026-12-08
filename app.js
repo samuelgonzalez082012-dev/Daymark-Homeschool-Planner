@@ -3,6 +3,7 @@
   'use strict';
 
   const StudyBreaks = window.DaymarkStudyBreaks;
+  const StudyDays = window.DaymarkStudyDays;
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
   const STORAGE_KEY = 'daymark-planner-v1';
@@ -135,7 +136,7 @@
       settings.maxDailyMinutes = clamp(Number(settings.maxDailyMinutes) || 0, 0, 600);
       return {
         ...base, ...parsed, version: 8, settings,
-        subjects: Array.isArray(parsed.subjects) ? parsed.subjects.filter(item => item && typeof item === 'object').map(normalizeSubject) : base.subjects,
+        subjects: Array.isArray(parsed.subjects) ? parsed.subjects.filter(item => item && typeof item === 'object').map((item, index) => normalizeSubject(item, index, settings.weekdays)) : base.subjects,
         logs: Array.isArray(parsed.logs) ? parsed.logs.filter(item => item && typeof item === 'object') : [],
         manualTasks: Array.isArray(parsed.manualTasks) ? parsed.manualTasks.filter(item => item && typeof item === 'object') : [],
         taskOverrides: parsed.taskOverrides && typeof parsed.taskOverrides === 'object' ? parsed.taskOverrides : {},
@@ -151,10 +152,11 @@
       return defaultState();
     }
   }
-  function normalizeSubject(subject, index = 0) {
+  function normalizeSubject(subject, index = 0, fallbackStudyDays = [1, 2, 3, 4, 5]) {
     return {
       id: subject.id || makeId('subject'), name: subject.name || 'Untitled subject', curriculum: subject.curriculum || '',
       tracking: subject.tracking || 'metrics', dailyMinutes: Math.max(1, Number(subject.dailyMinutes) || 50),
+      studyDays: StudyDays.normalize(subject.studyDays, fallbackStudyDays),
       finishDate: subject.finishDate || '', color: subject.color || COLORS[index % COLORS.length],
       priority: ['low', 'normal', 'high', 'very-high', 'urgent'].includes(subject.priority) ? subject.priority : 'normal',
       estimatedMinutes: Math.max(0, Number(subject.estimatedMinutes) || 0),
@@ -242,6 +244,24 @@
     if (!date || !state.settings.weekdays.includes(date.getDay())) return false;
     return !state.settings.holidays.some(h => h.date === key);
   }
+  function subjectStudyDays(subject) { return StudyDays.normalize(subject?.studyDays, state.settings.weekdays); }
+  function isSubjectStudyDay(subject, key) {
+    const date = parseDate(key);
+    return !!date && !state.settings.holidays.some(holiday => holiday.date === key) && StudyDays.includes(subjectStudyDays(subject), date.getDay());
+  }
+  function nextSubjectStudyDate(subject, fromKey = today) {
+    let date = parseDate(fromKey) || parseDate(today);
+    if (dateKey(date) < today) date = parseDate(today);
+    for (let guard = 0; date && guard < 370; guard++, date = addDays(date, 1)) if (isSubjectStudyDay(subject, dateKey(date))) return dateKey(date);
+    return today;
+  }
+  function countSubjectStudyDays(subject, startKey, endKey) {
+    const start = parseDate(startKey), end = parseDate(endKey);
+    if (!start || !end || end < start) return 0;
+    let count = 0;
+    for (let date = start; date <= end; date = addDays(date, 1)) if (isSubjectStudyDay(subject, dateKey(date))) count++;
+    return count;
+  }
   function nextStudyDate(fromKey = today) {
     let date = parseDate(fromKey) || parseDate(today);
     if (dateKey(date) < today) date = parseDate(today);
@@ -315,10 +335,10 @@
       completed: structureCompleted, total: structureTotal || metricValues.length
     };
   }
-  function dateAfterStudySessions(startKey, sessions) {
+  function dateAfterStudySessions(subject, startKey, sessions) {
     let date = parseDate(startKey) || parseDate(today), count = 0, guard = 0;
     while (date && count < sessions && guard < 5000) {
-      if (isStudyDay(dateKey(date))) count++;
+      if (isSubjectStudyDay(subject, dateKey(date))) count++;
       if (count >= sessions) return dateKey(date);
       date = addDays(date, 1); guard++;
     }
@@ -332,17 +352,17 @@
     let dailyPace = 0;
     if (logs.length) {
       const firstDate = logs.map(log => log.date).filter(Boolean).sort()[0];
-      const elapsed = Math.max(1, countStudyDays(firstDate || today, today));
+      const elapsed = Math.max(1, countSubjectStudyDays(subject, firstDate || today, today));
       dailyPace = logs.reduce((sum, log) => sum + Number(log.quantity || 0), 0) / elapsed;
     }
     const deadline = getDeadline(subject), scheduleStart = getScheduleStart();
     if (!dailyPace && deadline && deadline >= scheduleStart) {
-      const available = Math.max(1, countStudyDays(scheduleStart, deadline));
+      const available = Math.max(1, countSubjectStudyDays(subject, scheduleStart, deadline));
       dailyPace = (remaining / available) * priorityMultiplier(subject.priority);
     } else if (dailyPace) {
       dailyPace *= priorityMultiplier(subject.priority);
     }
-    return dailyPace > 0 ? dateAfterStudySessions(scheduleStart, Math.max(1, Math.ceil(remaining / dailyPace))) : null;
+    return dailyPace > 0 ? dateAfterStudySessions(subject, scheduleStart, Math.max(1, Math.ceil(remaining / dailyPace))) : null;
   }
   function subjectPrediction(subject) {
     if (subject.tracking === 'minutes') return null;
@@ -352,9 +372,9 @@
   function expectedProgress(subject) {
     const deadline = getDeadline(subject), start = state.settings.schoolStart || today;
     if (!deadline || deadline <= start || today < start) return 0;
-    const total = countStudyDays(start, deadline);
+    const total = countSubjectStudyDays(subject, start, deadline);
     if (!total) return 0;
-    return clamp((countStudyDays(start, today > deadline ? deadline : today) / total) * 100, 0, 100);
+    return clamp((countSubjectStudyDays(subject, start, today > deadline ? deadline : today) / total) * 100, 0, 100);
   }
   function formatRange(metricItem, start, quantity) {
     if (!metricItem) return `${formatNumber(quantity)} minutes`;
@@ -363,7 +383,7 @@
 
   function metricDailyTarget(subject, metricItem, deadline) {
     const remaining = Number(metricItem.end) - Number(metricItem.next) + 1;
-    const availableDays = countStudyDays(getScheduleStart(), deadline);
+    const availableDays = countSubjectStudyDays(subject, getScheduleStart(), deadline);
     if (remaining <= 0 || availableDays <= 0) return 0;
     // A steady priority-adjusted pace makes higher importance genuinely finish sooner.
     return Math.min(remaining, Math.max(1, Math.ceil((remaining / availableDays) * priorityMultiplier(subject.priority))));
@@ -376,7 +396,7 @@
     const targetDate = parseDate(key);
     for (let date = parseDate(scheduleStart); date && date < targetDate; date = addDays(date, 1)) {
       const dayKey = dateKey(date);
-      if (dayKey > deadline || !isStudyDay(dayKey)) continue;
+      if (dayKey > deadline || !isSubjectStudyDay(subject, dayKey)) continue;
       const taskId = `scheduled:${dayKey}:${subject.id}:${metricItem.key}`;
       const movedForDay = Object.entries(state.taskMoves || {}).find(([id, record]) =>
         record && record.date === dayKey && record.subjectId === subject.id && record.metricKey === metricItem.key
@@ -407,11 +427,11 @@
       loggedIds.add(log.taskId);
     }
     // Past days and days off never generate new assignments. Unfinished work is not carried forward.
-    if (key < today || key < getScheduleStart() || !isStudyDay(key)) return targets;
+    if (key < today || key < getScheduleStart()) return targets;
     for (const subject of state.subjects) {
       const deadline = getDeadline(subject);
-      if (!deadline || key > deadline) continue;
-      const daysLeft = countStudyDays(key, deadline);
+      if (!deadline || key > deadline || !isSubjectStudyDay(subject, key)) continue;
+      const daysLeft = countSubjectStudyDays(subject, key, deadline);
       if (!daysLeft) continue;
       if (subject.tracking === 'minutes') {
         const taskId = `scheduled:${key}:${subject.id}:minutes`;
@@ -909,13 +929,13 @@
       const hasTrackerSchedule = !!getDeadline(subject) && getDeadline(subject) >= today && (subject.tracking === 'minutes' || subject.metrics.some(validMetric));
       const scheduleReady = hasDatedCurriculum || hasTrackerSchedule;
       return `<article class="subject-card" data-subject-card="${escapeHtml(subject.id)}"><div class="subject-card-top"><div class="subject-mark" style="--subject-color:${escapeHtml(subject.color)};--subject-soft:${hexToRgba(subject.color, .14)}">${escapeHtml(subject.name.slice(0, 1).toUpperCase())}</div><div class="subject-card-copy"><h3>${escapeHtml(subject.name)}</h3><p>${escapeHtml(subject.curriculum || 'Curriculum not specified')}</p></div><button class="subject-menu" data-edit-subject="${escapeHtml(subject.id)}" aria-label="Edit ${escapeHtml(subject.name)}">⋯</button></div>
-      <div class="subject-meta"><span class="meta-chip">${escapeHtml(meta)}</span><span class="meta-chip">Finish: ${escapeHtml(deadline ? formatDate(deadline) : 'Not set')}</span><span class="meta-chip priority-chip">${escapeHtml(priorityLabel(subject.priority))} priority · ${priorityMultiplier(subject.priority).toFixed(2)}×</span><span class="meta-chip ${scheduleReady ? 'schedule-ready-chip' : 'schedule-needed-chip'}">${scheduleReady ? 'Calendar ready' : 'Needs scheduling'}</span></div>
+      <div class="subject-meta"><span class="meta-chip">${escapeHtml(meta)}</span><span class="meta-chip">Finish: ${escapeHtml(deadline ? formatDate(deadline) : 'Not set')}</span><span class="meta-chip priority-chip">${escapeHtml(priorityLabel(subject.priority))} priority · ${priorityMultiplier(subject.priority).toFixed(2)}×</span><span class="meta-chip">${escapeHtml(subjectStudyDays(subject).map(day => DAY_SHORT[day]).join(' · '))}</span><span class="meta-chip ${scheduleReady ? 'schedule-ready-chip' : 'schedule-needed-chip'}">${scheduleReady ? 'Calendar ready' : 'Needs scheduling'}</span></div>
       ${!scheduleReady ? `<div class="subject-schedule-hint">This subject is saved. Add a tracker range and finish date, date its chapter / lesson activities, or use <strong>Schedule task</strong> to put work on your calendar.</div>` : ''}
       <div class="subject-progress-head"><span>Progress</span><strong>${progress.percent === null ? (subject.tracking === 'minutes' ? progress.completedLabel : 'Not started') : `${percent}%`}</strong></div><div class="progress-track"><span style="--subject-color:${escapeHtml(subject.color)};width:${percent}%"></span></div>
       <div class="subject-stats"><div><span>Current position</span><strong>${escapeHtml(rangeInfo)}</strong></div><div><span>${subject.tracking === 'minutes' ? 'Time target' : 'Estimated finish'}</span><strong>${escapeHtml(subject.tracking === 'minutes' ? progress.remainingLabel : (prediction ? formatDate(prediction) : 'Add a range to predict'))}</strong></div></div>
       ${subject.milestones.length ? `<div class="subject-milestone-list"><div class="milestone-summary">Milestones · ${completedMilestones}/${subject.milestones.length}</div>${subject.milestones.map(item => `<label class="milestone-item ${item.completed ? 'complete' : ''}"><input type="checkbox" data-toggle-milestone="${escapeHtml(subject.id)}" data-milestone-id="${escapeHtml(item.id)}" ${item.completed ? 'checked' : ''}><span>${escapeHtml(item.title)}</span>${item.targetDate ? `<small>${escapeHtml(formatDate(item.targetDate))}</small>` : ''}</label>`).join('')}</div>` : ''}
       ${subject.chapters?.length ? renderSubjectCurriculum(subject) : ''}
-      <div class='subject-card-actions'><button class='mini-action' data-log-subject='${escapeHtml(subject.id)}'>Log work</button><button class='mini-action' data-schedule-subject='${escapeHtml(subject.id)}' data-calendar-date='${escapeHtml(nextStudyDate())}'>Schedule task</button><button class='mini-action' data-study-break='${escapeHtml(subject.id)}'>${studyBreak ? (studyBreak.startDate > today ? 'Cancel study break' : 'End study break') : 'Study break'}</button><button class='mini-action' data-edit-subject='${escapeHtml(subject.id)}'>Edit subject</button></div>${studyBreak ? `<div class='study-break-status'><strong>${escapeHtml(studyBreak.name)}</strong> · ${studyBreak.startDate > today ? `Starts ${escapeHtml(formatDate(studyBreak.startDate))}` : `${studyBreak.dailyMinutes} min/day`} · through ${escapeHtml(formatDate(studyBreak.endDate))}</div>` : ''}</article>`;
+      <div class='subject-card-actions'><button class='mini-action' data-log-subject='${escapeHtml(subject.id)}'>Log work</button><button class='mini-action' data-schedule-subject='${escapeHtml(subject.id)}' data-calendar-date='${escapeHtml(nextSubjectStudyDate(subject))}'>Schedule task</button><button class='mini-action' data-study-break='${escapeHtml(subject.id)}'>${studyBreak ? (studyBreak.startDate > today ? 'Cancel study break' : 'End study break') : 'Study break'}</button><button class='mini-action' data-edit-subject='${escapeHtml(subject.id)}'>Edit subject</button></div>${studyBreak ? `<div class='study-break-status'><strong>${escapeHtml(studyBreak.name)}</strong> · ${studyBreak.startDate > today ? `Starts ${escapeHtml(formatDate(studyBreak.startDate))}` : `${studyBreak.dailyMinutes} min/day`} · through ${escapeHtml(formatDate(studyBreak.endDate))}</div>` : ''}</article>`;
     }).join('') : `<div class="empty-state empty-subjects"><strong>${query ? 'No matching subjects' : 'No subjects yet'}</strong><p>${query ? 'Try another search.' : 'Add a subject and enter the curriculum details to start planning.'}</p><button class="primary-button" id="emptyAddSubject">＋ Add subject</button></div>`;
     $$('.subject-card').forEach(card => { if (openCurriculumIds.has(card.dataset.subjectCard)) { const details = card.querySelector('.subject-curriculum-details'); if (details) details.open = true; } });
   }
@@ -989,6 +1009,7 @@
   function subjectForm(subject = null) {
     const existing = subject ? JSON.parse(JSON.stringify(subject)) : null;
     let tracking = existing?.tracking || 'metrics';
+    let studyDays = StudyDays.normalize(existing?.studyDays, state.settings.weekdays);
     let metrics = existing?.metrics?.length ? existing.metrics.map(item => ({ ...item })) : (tracking === 'minutes' ? [] : [metric('pages', 'Pages', 'pages')]);
     let milestones = Array.isArray(existing?.milestones) ? existing.milestones.map(item => ({ ...item })) : [];
     let chapters = Array.isArray(existing?.chapters) ? existing.chapters.map(chapter => ({ ...chapter, activities: (chapter.activities || []).map(activity => ({ ...activity })) })) : [];
@@ -1022,7 +1043,8 @@
       </article>`).join('') : '<p class="modal-help">No chapters or sections yet. Add one, then add as many activities as needed.</p>';
     };
     const body = `<div class="subject-form-grid"><label class="field"><span>Subject name</span><input id="subjectName" required value="${escapeHtml(existing?.name || '')}" placeholder="e.g. Biology" /></label><label class="field"><span>Subject color</span><input id="subjectColor" type="color" value="${escapeHtml(existing?.color || COLORS[state.subjects.length % COLORS.length])}" /></label><label class="field full"><span>Curriculum / book</span><input id="subjectCurriculum" value="${escapeHtml(existing?.curriculum || '')}" placeholder="Book, course, or program name" /></label><label class="field"><span>Tracking method</span><select id="subjectTracking"><option value="metrics">Pages / lessons / videos</option><option value="minutes">Time per study day</option></select></label><label class="field"><span>Importance / priority</span><select id="subjectPriority"><option value="low">Low · 0.75×</option><option value="normal">Normal · 1.00×</option><option value="high">High · 1.25×</option><option value="very-high">Very high · 1.50×</option><option value="urgent">Urgent · 2.00×</option></select></label><label class="field" id="dailyMinutesField" style="${tracking === 'minutes' ? '' : 'display:none'}"><span>Target minutes per study day</span><input id="subjectDailyMinutes" type="number" min="1" max="600" value="${escapeHtml(existing?.dailyMinutes || 50)}" /></label><label class="field" id="estimatedMinutesField" style="${tracking === 'metrics' ? '' : 'display:none'}"><span>Estimated minutes per study day</span><input id="subjectEstimatedMinutes" type="number" min="0" max="600" step="5" value="${escapeHtml(existing?.estimatedMinutes || 0)}" /><small>Used for workload warnings. 0 means no estimate.</small></label><label class="field full"><span>Subject finish date (optional)</span><input id="subjectFinishDate" type="date" value="${escapeHtml(existing?.finishDate || '')}" /></label></div>
-      <div id="metricArea" style="${tracking === 'minutes' ? 'display:none' : ''}"><p class="form-section-title" style="margin-top:19px">TRACK YOUR CURRICULUM</p><div id="metricEditors"></div><button type="button" class="add-metric-button" id="addMetric">＋ Add another tracker (for example, pages and videos)</button><p class="modal-help">“Next item to do” is the next page or lesson you have not completed. Daily targets use your selected study days. Higher priority increases the suggested daily amount and moves the projected finish earlier.</p></div>
+      <section class="subject-study-days-editor"><p class="form-section-title">STUDY DAYS</p><p class="modal-help">Choose the days you normally work on this subject. Each subject has its own weekly schedule; school holidays still pause automatic targets.</p><div id="subjectStudyDayPicker" class="subject-study-day-picker">${DAY_SHORT.map((day, index) => `<label class="subject-study-day"><input type="checkbox" data-subject-study-day="${index}" ${studyDays.includes(index) ? 'checked' : ''}><span>${DAY_NAMES[index]}</span></label>`).join('')}</div></section>
+      <div id="metricArea" style="${tracking === 'minutes' ? 'display:none' : ''}"><p class="form-section-title" style="margin-top:19px">TRACK YOUR CURRICULUM</p><div id="metricEditors"></div><button type="button" class="add-metric-button" id="addMetric">＋ Add another tracker (for example, pages and videos)</button><p class="modal-help">“Next item to do” is the next page or lesson you have not completed. Daily targets use the study days selected above. Higher priority increases the suggested daily amount and moves the projected finish earlier.</p></div>
       <div class="milestones-editor-section"><p class="form-section-title">CHAPTERS & MILESTONES</p><div id="milestoneEditors"></div><button type="button" class="add-metric-button" id="addMilestone">＋ Add milestone</button></div>
       <div class="curriculum-structure-editor"><p class="form-section-title">CURRICULUM STRUCTURE & ACTIVITIES</p><p class="modal-help">Use this for every subject. Organize work by chapter, unit, lesson, topic, or your own section name. Add as many activities as needed inside each section—videos, experiments, tests, quizzes, readings, exercises, projects, or other items. Set a planned date to put an activity on the calendar; check it on the subject card when completed to record it in your log.</p><label class="field structure-label-field"><span>Organize this subject by</span><input id="subjectStructureLabel" value="${escapeHtml(structureLabel)}" placeholder="Chapter, Lesson, Unit…" /></label><div id="chapterEditors"></div><button type="button" class="add-metric-button" id="addChapter">＋ Add ${escapeHtml(structureLabel.toLowerCase() || 'section')}</button></div>
       <div class="subject-calendar-help"><strong>How this subject gets onto your calendar</strong><p>Daily targets are generated when you enter a tracker starting point, finish point, and a subject or school-year finish date. Chapter / lesson activities appear on the dates you give them. You can also save the subject first, then use <strong>Schedule task</strong> to add a one-off assignment.</p></div>
@@ -1031,6 +1053,12 @@
     openModal(existing ? 'Edit subject' : 'Add a subject', 'SUBJECT SETUP', body, footer, null, true);
     renderMetrics(); renderMilestones(); renderChapters();
     $('#subjectTracking').value = tracking;
+    $('#subjectStudyDayPicker').addEventListener('change', event => {
+      const checkbox = event.target.closest('[data-subject-study-day]');
+      if (!checkbox) return;
+      const day = Number(checkbox.dataset.subjectStudyDay);
+      studyDays = checkbox.checked ? [...new Set([...studyDays, day])].sort((a, b) => a - b) : studyDays.filter(value => value !== day);
+    });
     $('#subjectPriority').value = existing?.priority || 'normal';
     $('#subjectTracking').addEventListener('change', event => {
       tracking = event.target.value;
@@ -1123,12 +1151,13 @@
         activities: (chapter.activities || []).map(activity => ({ ...activity, title: String(activity.title || '').trim(), plannedDate: activity.plannedDate || '', estimatedMinutes: clamp(Number(activity.estimatedMinutes) || 0, 0, 600) })).filter(activity => activity.title)
       })).filter(chapter => chapter.title || chapter.activities.length);
       const finishDate = $('#subjectFinishDate').value;
+      if (!studyDays.length) { $('#subjectFormError').textContent = 'Choose at least one study day for this subject.'; return; }
       let subjectId = existing?.id || makeId('subject');
       while (!existing && state.subjects.some(item => item.id === subjectId)) subjectId = makeId('subject');
       const nextSubject = normalizeSubject({
         id: subjectId, name, curriculum: $('#subjectCurriculum').value.trim(), tracking,
         dailyMinutes: Number($('#subjectDailyMinutes')?.value || 50), estimatedMinutes: Number($('#subjectEstimatedMinutes')?.value || 0),
-        priority: $('#subjectPriority').value, finishDate, color: $('#subjectColor').value, metrics: cleanMetrics, milestones: cleanMilestones, structureLabel, chapters: cleanChapters
+        priority: $('#subjectPriority').value, finishDate, color: $('#subjectColor').value, studyDays, metrics: cleanMetrics, milestones: cleanMilestones, structureLabel, chapters: cleanChapters
       }, state.subjects.length);
       if (existing) state.subjects = state.subjects.map(item => item.id === existing.id ? nextSubject : item);
       else state.subjects.push(nextSubject);
