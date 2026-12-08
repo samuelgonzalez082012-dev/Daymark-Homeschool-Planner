@@ -1,3 +1,13 @@
+Daymark V2.7 — Subject-specific Study Days
+
+Changes:
+- Added a seven-day selector to every subject's add/edit form.
+- Each subject now has an independent weekly schedule; automatic targets are generated only on that subject's selected days.
+- Updated tracker pacing, projected completion dates, progress expectations, and the subject-card Schedule task shortcut to respect each subject's days.
+- School holidays continue to pause automatic targets; explicitly dated curriculum activities and one-off tasks keep their chosen dates.
+- Existing subjects inherit the planner's current weekday setting when no subject-specific schedule has been saved.
+- Added a reusable study-day helper and Node unit tests.
+
 Daymark V2.6 — Study Breaks
 
 Changes:
@@ -8,7 +18,7 @@ Changes:
 - Study-break sessions can be marked complete and are recorded in the activity log.
 - Added a reusable date-range and task-replacement helper plus Node built-in tests.
 
-Limits: 1–365 consecutive days and 1–600 minutes per day. Run `npm test` to execute the study-break unit tests.
+Limits: 1–365 consecutive days and 1–600 minutes per day. Run `npm test` to execute the unit tests.
 
 Daymark V2.5 — Local Ollama AI
 
