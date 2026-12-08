@@ -806,7 +806,7 @@
     $('#calendarViewToggle').querySelectorAll('button').forEach(button => button.classList.toggle('selected', button.dataset.calendarView === calendarView));
     if (calendarView === 'week') {
       const allDays = weekDateKeys(selectedDate);
-      const visible = allDays.filter(key => state.settings.weekdays.includes(parseDate(key).getDay()) || key === selectedDate || getAllDayTasks(key).length > 0);
+      const visible = allDays.filter(key => state.subjects.some(subject => isSubjectStudyDay(subject, key)) || key === selectedDate || getAllDayTasks(key).length > 0);
       const dates = visible.length ? visible : allDays;
       $('#calendarTitle').textContent = `${formatDate(dates[0], { year: undefined })} – ${formatDate(dates[dates.length - 1])}`;
       $('#calendarGrid').className = 'weekly-grid-wrapper';
@@ -857,7 +857,7 @@
     const hasPersonal = dateKeys.some(key => getAllDayTasks(key).some(task => !task.subject));
     if (hasPersonal) rows.push({ id: 'personal', label: 'Personal / Other', subject: null });
     const headers = dateKeys.map(key => {
-      const date = parseDate(key), off = !isStudyDay(key);
+      const date = parseDate(key), off = state.settings.holidays.some(holiday => holiday.date === key) || !state.subjects.some(subject => isSubjectStudyDay(subject, key));
       return `<th class="${off ? 'off-day' : ''}"><span>${DAY_SHORT[date.getDay()]}</span><strong>${date.getDate()}</strong></th>`;
     }).join('');
     const body = rows.map(row => `<tr><th scope="row"><span class="week-subject-name">${escapeHtml(row.label)}</span>${row.subject ? `<small>${escapeHtml(priorityLabel(row.subject.priority))} priority</small>` : '<small>Other activities</small>'}</th>${dateKeys.map(key => {
@@ -866,7 +866,7 @@
       const emptyCellButton = row.subject
         ? `<button class="week-empty-cell" data-schedule-subject="${escapeHtml(row.id)}" data-calendar-date="${key}" aria-label="Add ${escapeHtml(row.label)} work on ${key}">＋</button>`
         : `<button class="week-empty-cell" data-calendar-date="${key}" aria-label="Open ${key}">＋</button>`;
-      return `<td class="${!isStudyDay(key) ? 'off-day' : ''}" data-drop-date="${key}"><div class="week-cell-content">${taskHtml || emptyCellButton}</div></td>`;
+      return `<td class="${(row.subject ? !isSubjectStudyDay(row.subject, key) : !isStudyDay(key)) ? 'off-day' : ''}" data-drop-date="${key}"><div class="week-cell-content">${taskHtml || emptyCellButton}</div></td>`;
     }).join('')}</tr>`).join('');
     if (!rows.length) return `<div class="empty-state"><strong>Add a subject to build your weekly table</strong><p>Your subjects will appear as rows, with each day across the top.</p></div>`;
     return `<div class="weekly-table-scroll"><table class="weekly-schedule-table"><thead><tr><th scope="col">SUBJECT</th>${headers}</tr></thead><tbody>${body}</tbody></table></div><div class="weekly-table-note">Drag an assignment into another day to reschedule it, or use ↗ Move. Use ◇ to lock an amount against automatic changes.</div>`;
