@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/v2.6-study-breaks
+      - feature/v2.7-subject-study-days
   pull_request:
     branches:
       - main
